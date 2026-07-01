@@ -8,6 +8,7 @@ import NewFolderModal from './components/NewFolderModal.vue';
 import RenameModal from './components/RenameModal.vue';
 import RemixIcon from './components/icons/RemixIcon.vue';
 import { useUpload } from './composables/useUpload';
+import { copyFiles, moveFiles } from './api';
 import type { FileItem } from './types';
 
 const { uploads, uploadFile, pauseUpload, resumeUpload, removeUpload, clearCompleted } = useUpload();
@@ -20,7 +21,34 @@ const fileToRename = ref<FileItem | null>(null);
 const isDragOver = ref(false);
 const refreshKey = ref(0);
 
+// Clipboard state for copy/cut/paste
+const clipboard = ref<{ ids: number[]; mode: 'copy' | 'cut' } | null>(null);
+
 const fileInput = ref<HTMLInputElement | null>(null);
+
+function handleCopy(ids: number[]) {
+  clipboard.value = { ids, mode: 'copy' };
+}
+
+function handleCut(ids: number[]) {
+  clipboard.value = { ids, mode: 'cut' };
+}
+
+async function handlePaste() {
+  if (!clipboard.value) return;
+  const { ids, mode } = clipboard.value;
+  try {
+    if (mode === 'copy') {
+      await copyFiles(ids, currentParentId.value);
+    } else {
+      await moveFiles(ids, currentParentId.value);
+      clipboard.value = null;
+    }
+    refreshKey.value++;
+  } catch (err) {
+    alert('操作失败: ' + (err instanceof Error ? err.message : 'Unknown error'));
+  }
+}
 
 function handleFileSelect(event: Event) {
   const input = event.target as HTMLInputElement;
@@ -134,8 +162,14 @@ function goHome() {
         v-if="!showRecycleBin"
         :parent-id="currentParentId"
         :refresh-key="refreshKey"
+        :clipboard="clipboard"
         @navigate="navigateToFolder"
         @rename="handleRename"
+        @new-folder="showNewFolderModal = true"
+        @upload="openUploadDialog"
+        @copy="handleCopy"
+        @cut="handleCut"
+        @paste="handlePaste"
       />
 
       <RecycleBin v-else />
@@ -178,7 +212,7 @@ function goHome() {
 
 <style scoped>
 .app {
-  min-height: 100vh;
+  height: 100vh;
   display: flex;
   flex-direction: column;
   background: #f5f7fa;
@@ -250,6 +284,10 @@ function goHome() {
   flex: 1;
   padding: 24px;
   position: relative;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  min-height: 0;
 }
 
 .main.drag-over {

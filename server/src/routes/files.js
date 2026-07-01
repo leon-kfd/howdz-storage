@@ -1,6 +1,9 @@
 import { Router } from 'express';
 import { run, get, all } from '../db.js';
 import { deleteFileFromDisk } from '../storage.js';
+import path from 'path';
+import fs from 'fs';
+import crypto from 'crypto';
 
 const router = Router();
 
@@ -32,6 +35,175 @@ router.delete('/recycle', (req, res) => {
     run(`DELETE FROM files WHERE is_deleted = 1`);
 
     res.json({ success: true, deleted: deletedFiles.length });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==================== Batch Operations ====================
+
+// POST /api/files/batch-delete — Soft delete multiple files/folders
+router.post('/batch-delete', (req, res) => {
+  try {
+    const { ids } = req.body;
+    if (!ids || !Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ error: 'ids array is required' });
+    }
+
+    for (const id of ids) {
+      const file = get(`SELECT * FROM files WHERE id = ? AND is_deleted = 0`, id);
+      if (!file) continue;
+
+      // Recursively mark children deleted
+      if (file.type === 'folder') {
+        const markChildrenDeleted = (folderId) => {
+          const children = all(`SELECT * FROM files WHERE parent_id = ? AND is_deleted = 0`, folderId);
+          for (const child of children) {
+            if (child.type === 'folder') {
+              markChildrenDeleted(child.id);
+            }
+            run(`UPDATE files SET is_deleted = 1, deleted_at = CURRENT_TIMESTAMP WHERE id = ?`, child.id);
+          }
+        };
+        markChildrenDeleted(id);
+      }
+
+      run(`UPDATE files SET is_deleted = 1, deleted_at = CURRENT_TIMESTAMP WHERE id = ?`, id);
+    }
+
+    res.json({ success: true, deleted: ids.length });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/files/copy — Copy files/folders to target folder
+router.post('/copy', (req, res) => {
+  try {
+    const { ids, targetParentId } = req.body;
+    if (!ids || !Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ error: 'ids array is required' });
+    }
+
+    const copied = [];
+
+    function copyFile(sourceFile, destParentId) {
+      // Check for name conflict
+      let name = sourceFile.name;
+      let counter = 1;
+      while (true) {
+        const existing = get(
+          `SELECT id FROM files WHERE name = ? AND parent_id ${destParentId ? '= ?' : 'IS NULL'} AND is_deleted = 0`,
+          destParentId ? [name, destParentId] : [name]
+        );
+        if (!existing) break;
+        const ext = path.extname(sourceFile.name);
+        const base = path.basename(sourceFile.name, ext);
+        name = `${base} (${counter})${ext}`;
+        counter++;
+      }
+
+      // If it's a folder, copy recursively
+      if (sourceFile.type === 'folder') {
+        const result = run(
+          `INSERT INTO files (name, type, parent_id) VALUES (?, 'folder', ?)`,
+          name, destParentId || null
+        );
+        const newFolder = get(`SELECT * FROM files WHERE id = ?`, result.lastInsertRowid);
+
+        // Copy all children
+        const children = all(`SELECT * FROM files WHERE parent_id = ? AND is_deleted = 0`, sourceFile.id);
+        for (const child of children) {
+          copyFile(child, newFolder.id);
+        }
+
+        copied.push(newFolder);
+      } else {
+        // For files, create a new record sharing the same storage
+        // Use hard link if possible, otherwise just reference same path
+        let newStoragePath = sourceFile.storage_path;
+        if (sourceFile.storage_path) {
+          const ext = path.extname(sourceFile.storage_path);
+          const newHash = crypto.randomBytes(16).toString('hex');
+          const newStorageName = `${newHash}${ext}`;
+          const newFullPath = path.join(path.dirname(sourceFile.storage_path), newStorageName);
+
+          try {
+            fs.copyFileSync(sourceFile.storage_path, newFullPath);
+            newStoragePath = newFullPath;
+          } catch (e) {
+            // If copy fails, still create the DB record (fallback)
+          }
+        }
+
+        const result = run(
+          `INSERT INTO files (name, type, mime_type, size, hash, parent_id, storage_path) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+          name, sourceFile.type, sourceFile.mime_type, sourceFile.size, sourceFile.hash, destParentId || null, newStoragePath
+        );
+        const newFile = get(`SELECT * FROM files WHERE id = ?`, result.lastInsertRowid);
+        copied.push(newFile);
+      }
+    }
+
+    for (const id of ids) {
+      const file = get(`SELECT * FROM files WHERE id = ? AND is_deleted = 0`, id);
+      if (!file) continue;
+      copyFile(file, targetParentId || null);
+    }
+
+    res.json({ success: true, copied });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// POST /api/files/move — Move files/folders to target folder
+router.post('/move', (req, res) => {
+  try {
+    const { ids, targetParentId } = req.body;
+    if (!ids || !Array.isArray(ids) || ids.length === 0) {
+      return res.status(400).json({ error: 'ids array is required' });
+    }
+
+    const moved = [];
+
+    for (const id of ids) {
+      const file = get(`SELECT * FROM files WHERE id = ? AND is_deleted = 0`, id);
+      if (!file) continue;
+
+      // Prevent moving a folder into itself
+      if (file.type === 'folder' && targetParentId) {
+        let checkId = targetParentId;
+        while (checkId) {
+          if (checkId === file.id) {
+            return res.status(400).json({ error: 'Cannot move a folder into itself' });
+          }
+          const parent = get(`SELECT parent_id FROM files WHERE id = ?`, checkId);
+          checkId = parent?.parent_id;
+        }
+      }
+
+      // Check for name conflict in target
+      let name = file.name;
+      let counter = 1;
+      while (true) {
+        const existing = get(
+          `SELECT id FROM files WHERE name = ? AND parent_id ${targetParentId ? '= ?' : 'IS NULL'} AND is_deleted = 0 AND id != ?`,
+          targetParentId ? [name, targetParentId, id] : [name, id]
+        );
+        if (!existing) break;
+        const ext = path.extname(file.name);
+        const base = path.basename(file.name, ext);
+        name = `${base} (${counter})${ext}`;
+        counter++;
+      }
+
+      run(`UPDATE files SET name = ?, parent_id = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?`, name, targetParentId || null, id);
+      const updated = get(`SELECT * FROM files WHERE id = ?`, id);
+      moved.push(updated);
+    }
+
+    res.json({ success: true, moved });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }

@@ -7,6 +7,8 @@ const props = defineProps<{
   file: FileItem | null;
   x: number;
   y: number;
+  hasClipboard?: boolean;
+  hasSelection?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -14,6 +16,11 @@ const emit = defineEmits<{
   delete: [];
   download: [];
   preview: [];
+  copy: [];
+  cut: [];
+  'new-folder': [];
+  upload: [];
+  paste: [];
   close: [];
 }>();
 
@@ -74,9 +81,36 @@ const isPreviewable = computed(() => {
         <span>重命名</span>
       </button>
       <div class="menu-divider"></div>
+      <button class="menu-item" @click="emit('copy')">
+        <RemixIcon name="copy" :size="16" />
+        <span>复制</span>
+      </button>
+      <button class="menu-item" @click="emit('cut')">
+        <RemixIcon name="cut" :size="16" />
+        <span>剪切</span>
+      </button>
+      <button v-if="hasClipboard" class="menu-item" @click="emit('paste')">
+        <RemixIcon name="clipboard" :size="16" />
+        <span>粘贴</span>
+      </button>
+      <div class="menu-divider"></div>
       <button class="menu-item danger" @click="emit('delete')">
         <RemixIcon name="delete" :size="16" />
         <span>删除</span>
+      </button>
+    </template>
+    <template v-else>
+      <button class="menu-item" @click="emit('new-folder')">
+        <RemixIcon name="folder-add" :size="16" />
+        <span>新建文件夹</span>
+      </button>
+      <button class="menu-item" @click="emit('upload')">
+        <RemixIcon name="upload" :size="16" />
+        <span>上传文件</span>
+      </button>
+      <button v-if="hasClipboard" class="menu-item" @click="emit('paste')">
+        <RemixIcon name="clipboard" :size="16" />
+        <span>粘贴</span>
       </button>
     </template>
   </div>

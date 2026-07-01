@@ -79,3 +79,18 @@ export async function mergeChunks(uploadId: string, fileName: string, fileHash: 
 export function getDownloadUrl(fileId: number): string {
   return `/api/download/${fileId}`;
 }
+
+// Batch Operations API
+export async function batchDeleteFiles(ids: number[]): Promise<void> {
+  await api.post('/files/batch-delete', { ids });
+}
+
+export async function copyFiles(ids: number[], targetParentId: number | null): Promise<FileItem[]> {
+  const { data } = await api.post('/files/copy', { ids, targetParentId });
+  return data.copied;
+}
+
+export async function moveFiles(ids: number[], targetParentId: number | null): Promise<FileItem[]> {
+  const { data } = await api.post('/files/move', { ids, targetParentId });
+  return data.moved;
+}

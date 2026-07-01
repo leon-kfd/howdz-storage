@@ -2,6 +2,7 @@
 import { ref, onMounted, watch } from 'vue';
 import RemixIcon from './icons/RemixIcon.vue';
 import { listFiles } from '../api';
+import type { FileItem } from '../types';
 
 const props = defineProps<{
   currentParentId: number | null;
@@ -22,31 +23,38 @@ async function buildBreadcrumb() {
   const items: BreadcrumbItem[] = [{ id: null, name: '全部文件' }];
 
   if (props.currentParentId !== null) {
-    // Fetch all folders to build the path
-    const allFolders = await listFoldersUpTo(props.currentParentId);
-    items.push(...allFolders);
+    const path = await buildPath(props.currentParentId);
+    items.push(...path);
   }
 
   breadcrumbs.value = items;
 }
 
-async function listFoldersUpTo(targetId: number): Promise<BreadcrumbItem[]> {
+async function buildPath(targetId: number): Promise<BreadcrumbItem[]> {
   const items: BreadcrumbItem[] = [];
-  let currentId: number | null = targetId;
 
-  while (currentId !== null) {
-    // This is a simplified approach - in production you'd want a dedicated API
-    // For now, we'll just show the current folder
-    const files = await listFiles(null);
-    const folder = files.find(f => f.id === currentId && f.type === 'folder');
-    if (folder) {
-      items.unshift({ id: folder.id, name: folder.name });
-      currentId = folder.parent_id;
-    } else {
-      break;
+  // Recursively fetch folder tree from root, tracking the path to targetId
+  async function walk(parentId: number | null, pathSoFar: BreadcrumbItem[]): Promise<boolean> {
+    const files = await listFiles(parentId);
+    const folders = files.filter(f => f.type === 'folder');
+
+    for (const folder of folders) {
+      const currentPath = [...pathSoFar, { id: folder.id, name: folder.name }];
+
+      if (folder.id === targetId) {
+        items.push(...currentPath);
+        return true;
+      }
+
+      // Recurse into this folder
+      const found = await walk(folder.id, currentPath);
+      if (found) return true;
     }
+
+    return false;
   }
 
+  await walk(null, []);
   return items;
 }
 
@@ -66,7 +74,7 @@ watch(() => props.currentParentId, buildBreadcrumb);
         <RemixIcon v-if="index === 0" name="folder" :size="16" />
         <span>{{ item.name }}</span>
       </span>
-      <RemixIcon v-if="index < breadcrumbs.length - 1" name="file" :size="14" class="separator" />
+      <RemixIcon v-if="index < breadcrumbs.length - 1" name="chevron-right" :size="14" class="separator" />
     </template>
   </nav>
 </template>
@@ -75,7 +83,7 @@ watch(() => props.currentParentId, buildBreadcrumb);
 .breadcrumb {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 4px;
   padding: 12px 0;
   font-size: 14px;
 }
@@ -89,6 +97,7 @@ watch(() => props.currentParentId, buildBreadcrumb);
   padding: 4px 8px;
   border-radius: 4px;
   transition: background 0.15s;
+  font-weight: 500;
 }
 
 .breadcrumb-item:hover {
@@ -105,6 +114,7 @@ watch(() => props.currentParentId, buildBreadcrumb);
 }
 
 .separator {
-  color: #9ca3af;
+  color: #d1d5db;
+  flex-shrink: 0;
 }
 </style>
